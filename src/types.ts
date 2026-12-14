@@ -4,6 +4,7 @@ export interface Env {
   DB: D1Database;
   MAGIC_LINKS: KVNamespace;
   ENVIRONMENT: string;
+  ASSETS: Fetcher;
 }
 
 export type QuestionType = 'single' | 'multiple' | 'text' | 'rating';
@@ -69,12 +70,9 @@ export interface CreatePollRequest {
 }
 
 export interface SubmitResponseRequest {
-  pollCode: string;
+  pollId: string;
   sessionId: string;
-  answers: {
-    questionId: string;
-    answerValue: AnswerValue;
-  }[];
+  answers: unknown;
 }
 
 export interface PollResults {
@@ -97,6 +95,7 @@ export interface ResultData {
   };
   multipleChoice?: {
     optionCounts: Record<string, number>;
+    percentages: Record<string, number>;
   };
   text?: {
     responses: string[];

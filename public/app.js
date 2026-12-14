@@ -1,10 +1,19 @@
 // DisposaPoll Frontend Application
 
-// Pages deployment - use Worker API URL
-const API_BASE = 'https://disposapoll.geterco.workers.dev/api';
+// Same origin as the worker that serves this page.
+const API_BASE = '/api';
 let currentPollCode = null;
 let currentMagicLinks = null;
 let refreshInterval = null;
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
 // Initialize app on page load
 document.addEventListener('DOMContentLoaded', () => {
@@ -26,6 +35,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // View Management
 function showView(viewName) {
+    if (refreshInterval && viewName !== 'viewer' && viewName !== 'owner') {
+        clearInterval(refreshInterval);
+        refreshInterval = null;
+    }
     const views = ['create-view', 'owner-view', 'taker-view', 'viewer-view', 'loading'];
     views.forEach(v => document.getElementById(v).classList.add('hidden'));
     document.getElementById(`${viewName}-view`).classList.remove('hidden');
@@ -176,6 +189,11 @@ async function handleCreatePoll(e) {
         questions.push(question);
     });
 
+    if (questions.length === 0) {
+        showError('Add at least one question');
+        return;
+    }
+
     showLoading();
 
     try {
@@ -194,7 +212,7 @@ async function handleCreatePoll(e) {
         hideLoading();
 
         // Redirect to owner view
-        window.location.href = `/?code=${data.magicLinks.owner}`;
+        window.location.href = `/?code=${encodeURIComponent(data.magicLinks.owner)}`;
     } catch (error) {
         hideLoading();
         showError(error.message);
@@ -209,16 +227,15 @@ function renderOwnerView(poll, code, magicLinks) {
     document.getElementById('owner-poll-title').textContent = poll.title;
     document.getElementById('owner-poll-description').textContent = poll.description || '';
 
-    if (poll.isLocked) {
-        document.getElementById('owner-lock-badge').classList.remove('hidden');
-    }
+    document.getElementById('owner-lock-badge').classList.toggle('hidden', !poll.isLocked);
+    document.getElementById('owner-results').classList.add('hidden');
 
     // Store magic links for copying
     if (magicLinks) {
         currentMagicLinks = {
-            owner: window.location.origin + '/?code=' + magicLinks.owner,
-            viewer: window.location.origin + '/?code=' + magicLinks.viewer,
-            taker: window.location.origin + '/?code=' + magicLinks.taker
+            owner: `${window.location.origin}/?code=${encodeURIComponent(magicLinks.owner)}`,
+            viewer: `${window.location.origin}/?code=${encodeURIComponent(magicLinks.viewer)}`,
+            taker: `${window.location.origin}/?code=${encodeURIComponent(magicLinks.taker)}`
         };
     } else {
         // Fallback: only owner code is available
@@ -238,53 +255,47 @@ function renderOwnerView(poll, code, magicLinks) {
     const questionsList = document.getElementById('owner-questions-list');
     questionsList.innerHTML = poll.questions.map((q, idx) => `
         <div class="border-b pb-4 mb-4 last:border-b-0">
-            <div class="font-medium mb-2">${idx + 1}. ${q.questionText}</div>
-            <div class="text-sm text-gray-600">Type: ${q.questionType}</div>
-            ${q.options ? `<div class="text-sm text-gray-600 mt-1">Options: ${q.options.join(', ')}</div>` : ''}
+            <div class="font-medium mb-2">${idx + 1}. ${escapeHtml(q.questionText)}</div>
+            <div class="text-sm text-gray-600">Type: ${escapeHtml(q.questionType)}</div>
+            ${q.options ? `<div class="text-sm text-gray-600 mt-1">Options: ${q.options.map(option => escapeHtml(option)).join(', ')}</div>` : ''}
         </div>
     `).join('');
 
-    // Event listeners
-    document.getElementById('copy-poll-btn').onclick = () => handleCopyPoll(poll);
+    if (currentMagicLinks.taker) generateQRCode(currentMagicLinks.taker, 'taker-qr', 120);
+    if (currentMagicLinks.viewer) generateQRCode(currentMagicLinks.viewer, 'viewer-qr', 120);
+
+    document.getElementById('view-results-btn').onclick = () => showOwnerResults(code);
+    document.getElementById('copy-poll-btn').onclick = () => handleCopyPoll(code);
     document.getElementById('delete-poll-btn').onclick = () => handleDeletePoll(code);
 }
 
-function handleCopyPoll(poll) {
-    // Switch to create view and pre-fill with existing poll data
-    showView('create');
+function showOwnerResults(code) {
+    document.getElementById('owner-results').classList.remove('hidden');
+    loadAndDisplayResults(code, 'owner-results-container', 'owner-total-responses');
+    if (refreshInterval) clearInterval(refreshInterval);
+    refreshInterval = setInterval(() => {
+        loadAndDisplayResults(code, 'owner-results-container', 'owner-total-responses');
+    }, 5000);
+}
 
-    // Update heading and button text for edit context
-    document.querySelector('#create-view h2').textContent = 'Edit Copied Poll';
-    document.querySelector('#create-poll-form button[type="submit"]').textContent = 'Save Copied Poll';
+async function handleCopyPoll(code) {
+    showLoading();
+    try {
+        const response = await fetch(`${API_BASE}/polls/${encodeURIComponent(code)}/copy`, {
+            method: 'POST',
+        });
 
-    // Pre-fill title and description
-    document.getElementById('poll-title').value = poll.title + ' (Copy)';
-    document.getElementById('poll-description').value = poll.description || '';
-
-    // Clear existing questions and repopulate from the poll
-    const container = document.getElementById('questions-container');
-    container.innerHTML = '';
-    questionCounter = 0;
-
-    poll.questions.forEach(q => {
-        addQuestionToForm();
-        const qDiv = document.getElementById(`question-${questionCounter}`);
-        qDiv.querySelector('.question-text').value = q.questionText;
-        qDiv.querySelector('.question-type').value = q.questionType;
-        handleQuestionTypeChange(questionCounter);
-
-        if (q.questionType === 'single' || q.questionType === 'multiple') {
-            const optionsList = qDiv.querySelector('.options-list');
-            optionsList.innerHTML = '';
-            (q.options || []).forEach(opt => {
-                const input = document.createElement('input');
-                input.type = 'text';
-                input.className = 'option-input w-full px-3 py-2 border rounded text-sm';
-                input.value = opt;
-                optionsList.appendChild(input);
-            });
+        if (!response.ok) {
+            const error = await response.json();
+            throw new Error(error.error || 'Failed to copy poll');
         }
-    });
+
+        const data = await response.json();
+        window.location.href = `/?code=${encodeURIComponent(data.magicLinks.owner)}`;
+    } catch (error) {
+        hideLoading();
+        showError(error.message);
+    }
 }
 
 async function handleDeletePoll(code) {
@@ -299,7 +310,6 @@ async function handleDeletePoll(code) {
         if (!response.ok) throw new Error('Failed to delete poll');
 
         hideLoading();
-        alert('Poll deleted successfully');
         window.location.href = '/';
     } catch (error) {
         hideLoading();
@@ -307,12 +317,18 @@ async function handleDeletePoll(code) {
     }
 }
 
-function copyLink(type) {
+async function copyLink(type, button) {
     const input = document.getElementById(`${type}-link`);
-    input.select();
-    document.execCommand('copy');
-    
-    const button = event.target;
+    const text = input.value;
+    if (!text) return;
+
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch (error) {
+        input.select();
+        document.execCommand('copy');
+    }
+
     const originalText = button.textContent;
     button.textContent = 'Copied!';
     setTimeout(() => {
@@ -352,8 +368,8 @@ function renderQuestionInput(question, index) {
         case 'single':
             inputHTML = question.options.map(opt => `
                 <label class="flex items-center space-x-2 cursor-pointer">
-                    <input type="radio" name="question-${index}" value="${opt}" class="form-radio" required>
-                    <span>${opt}</span>
+                    <input type="radio" name="question-${index}" value="${escapeHtml(opt)}" class="form-radio" required>
+                    <span>${escapeHtml(opt)}</span>
                 </label>
             `).join('');
             break;
@@ -361,8 +377,8 @@ function renderQuestionInput(question, index) {
         case 'multiple':
             inputHTML = question.options.map(opt => `
                 <label class="flex items-center space-x-2 cursor-pointer">
-                    <input type="checkbox" name="question-${index}" value="${opt}" class="form-checkbox">
-                    <span>${opt}</span>
+                    <input type="checkbox" name="question-${index}" value="${escapeHtml(opt)}" class="form-checkbox">
+                    <span>${escapeHtml(opt)}</span>
                 </label>
             `).join('');
             break;
@@ -387,8 +403,8 @@ function renderQuestionInput(question, index) {
 
     return `
         <div class="border-b pb-6 mb-6">
-            <div class="font-medium mb-4">${index + 1}. ${question.questionText}</div>
-            <div class="space-y-2" data-question-id="${question.id}" data-question-type="${question.questionType}">
+            <div class="font-medium mb-4">${index + 1}. ${escapeHtml(question.questionText)}</div>
+            <div class="space-y-2" data-question-id="${escapeHtml(question.id)}" data-question-type="${escapeHtml(question.questionType)}">
                 ${inputHTML}
             </div>
         </div>
@@ -415,12 +431,15 @@ async function checkParticipation(code) {
 
 async function handleSubmitResponse(e, poll, code) {
     e.preventDefault();
+    const submitButton = e.target.querySelector('button[type="submit"]');
+    if (submitButton) submitButton.disabled = true;
 
+    try {
     const answers = [];
     const container = document.getElementById('taker-questions-container');
     const questionDivs = container.querySelectorAll('[data-question-id]');
 
-    questionDivs.forEach(div => {
+    for (const div of questionDivs) {
         const questionId = div.dataset.questionId;
         const questionType = div.dataset.questionType;
         let value;
@@ -429,7 +448,7 @@ async function handleSubmitResponse(e, poll, code) {
             case 'single':
             case 'rating':
                 const radio = div.querySelector('input[type="radio"]:checked');
-                value = radio ? (questionType === 'rating' ? parseInt(radio.value) : radio.value) : null;
+                value = radio ? (questionType === 'rating' ? parseInt(radio.value, 10) : radio.value) : null;
                 break;
 
             case 'multiple':
@@ -443,6 +462,19 @@ async function handleSubmitResponse(e, poll, code) {
                 break;
         }
 
+        if (questionType === 'multiple' && (!Array.isArray(value) || value.length === 0)) {
+            showError('Select at least one option for each multiple-choice question');
+            return;
+        }
+        if ((questionType === 'single' || questionType === 'rating') && (value === null || Number.isNaN(value))) {
+            showError('Answer every question before submitting');
+            return;
+        }
+        if (questionType === 'text' && !String(value).trim()) {
+            showError('Answer every question before submitting');
+            return;
+        }
+
         answers.push({
             questionId,
             answerValue: {
@@ -450,7 +482,7 @@ async function handleSubmitResponse(e, poll, code) {
                 value,
             },
         });
-    });
+    }
 
     showLoading();
 
@@ -460,6 +492,13 @@ async function handleSubmitResponse(e, poll, code) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ pollCode: code, answers }),
         });
+
+        if (response.status === 409) {
+            hideLoading();
+            document.getElementById('submit-response-form').classList.add('hidden');
+            document.getElementById('already-submitted').classList.remove('hidden');
+            return;
+        }
 
         if (!response.ok) {
             const error = await response.json();
@@ -473,10 +512,13 @@ async function handleSubmitResponse(e, poll, code) {
         document.getElementById('thank-you-message').classList.remove('hidden');
 
         // Generate QR code for sharing
-        generateQRCode(`${window.location.origin}/?code=${code}`, 'share-qr');
+        generateQRCode(`${window.location.origin}/?code=${encodeURIComponent(code)}`, 'share-qr');
     } catch (error) {
         hideLoading();
         showError(error.message);
+    }
+    } finally {
+        if (submitButton) submitButton.disabled = false;
     }
 }
 
@@ -495,17 +537,17 @@ async function renderViewerView(poll, code) {
     refreshInterval = setInterval(() => loadAndDisplayResults(code), 5000);
 }
 
-async function loadAndDisplayResults(code) {
+async function loadAndDisplayResults(code, containerId = 'results-container', totalId = 'total-responses') {
     try {
-        const response = await fetch(`${API_BASE}/results/${code}`);
+        const response = await fetch(`${API_BASE}/results/${encodeURIComponent(code)}`);
         if (!response.ok) throw new Error('Failed to load results');
 
         const results = await response.json();
 
-        document.getElementById('total-responses').textContent = results.totalResponses;
+        document.getElementById(totalId).textContent = results.totalResponses;
 
-        const container = document.getElementById('results-container');
-        container.innerHTML = results.questionResults.map(qr => 
+        const container = document.getElementById(containerId);
+        container.innerHTML = results.questionResults.map(qr =>
             renderQuestionResult(qr)
         ).join('');
     } catch (error) {
@@ -533,22 +575,31 @@ function renderQuestionResult(questionResult) {
 
     return `
         <div class="bg-white rounded-lg shadow-md p-6">
-            <h3 class="text-lg font-semibold mb-4">${questionResult.questionText}</h3>
+            <h3 class="text-lg font-semibold mb-4">${escapeHtml(questionResult.questionText)}</h3>
             ${chartHTML}
         </div>
     `;
 }
 
+function barWidth(percentage) {
+    const width = Number(percentage);
+    if (!Number.isFinite(width)) return 0;
+    return Math.max(0, Math.min(100, width));
+}
+
 function renderSingleChoiceChart(data) {
     if (!data || !data.optionCounts) return '<p class="text-gray-500">No responses yet</p>';
+    const entries = Object.entries(data.optionCounts);
+    const total = entries.reduce((sum, [, count]) => sum + Number(count), 0);
+    if (total === 0) return '<p class="text-gray-500">No responses yet</p>';
 
-    return Object.entries(data.optionCounts).map(([option, count]) => {
-        const percentage = data.percentages[option] || 0;
+    return entries.map(([option, count]) => {
+        const percentage = barWidth(data.percentages[option] || 0);
         return `
             <div class="mb-4">
                 <div class="flex justify-between mb-1">
-                    <span class="text-sm font-medium">${option}</span>
-                    <span class="text-sm text-gray-600">${count} (${percentage.toFixed(1)}%)</span>
+                    <span class="text-sm font-medium">${escapeHtml(option)}</span>
+                    <span class="text-sm text-gray-600">${escapeHtml(count)} (${percentage.toFixed(1)}%)</span>
                 </div>
                 <div class="w-full bg-gray-200 rounded-full h-4">
                     <div class="bg-blue-600 h-4 rounded-full transition-all duration-300" style="width: ${percentage}%"></div>
@@ -560,16 +611,17 @@ function renderSingleChoiceChart(data) {
 
 function renderMultipleChoiceChart(data) {
     if (!data || !data.optionCounts) return '<p class="text-gray-500">No responses yet</p>';
+    const entries = Object.entries(data.optionCounts);
+    const total = entries.reduce((sum, [, count]) => sum + Number(count), 0);
+    if (total === 0) return '<p class="text-gray-500">No responses yet</p>';
 
-    const maxCount = Math.max(...Object.values(data.optionCounts));
-
-    return Object.entries(data.optionCounts).map(([option, count]) => {
-        const percentage = maxCount > 0 ? (count / maxCount) * 100 : 0;
+    return entries.map(([option, count]) => {
+        const percentage = barWidth(data.percentages ? data.percentages[option] : 0);
         return `
             <div class="mb-4">
                 <div class="flex justify-between mb-1">
-                    <span class="text-sm font-medium">${option}</span>
-                    <span class="text-sm text-gray-600">${count}</span>
+                    <span class="text-sm font-medium">${escapeHtml(option)}</span>
+                    <span class="text-sm text-gray-600">${escapeHtml(count)} (${percentage.toFixed(1)}%)</span>
                 </div>
                 <div class="w-full bg-gray-200 rounded-full h-4">
                     <div class="bg-purple-600 h-4 rounded-full transition-all duration-300" style="width: ${percentage}%"></div>
@@ -588,7 +640,7 @@ function renderTextResponses(data) {
         <div class="space-y-2 max-h-96 overflow-y-auto">
             ${data.responses.map(response => `
                 <div class="bg-gray-50 p-3 rounded border">
-                    <p class="text-sm">${response}</p>
+                    <p class="text-sm">${escapeHtml(response)}</p>
                 </div>
             `).join('')}
         </div>
@@ -603,7 +655,7 @@ function renderRatingChart(data) {
     return `
         <div class="mb-6">
             <div class="text-3xl font-bold text-center text-blue-600 mb-4">
-                ${data.average.toFixed(1)} / 5.0
+                ${(Number.isFinite(Number(data.average)) ? Number(data.average) : 0).toFixed(1)} / 5.0
             </div>
             <div class="flex items-end justify-between h-40 gap-2">
                 ${[1, 2, 3, 4, 5].map(rating => {
@@ -624,12 +676,16 @@ function renderRatingChart(data) {
 
 // ===== QR CODE GENERATION =====
 
-function generateQRCode(text, containerId) {
+function generateQRCode(text, containerId, width = 200) {
     const container = document.getElementById(containerId);
+    if (!container || typeof QRCode === 'undefined') return;
     container.innerHTML = '';
-    
-    QRCode.toCanvas(text, { width: 200 }, (error, canvas) => {
-        if (error) console.error(error);
+
+    QRCode.toCanvas(text, { width }, (error, canvas) => {
+        if (error) {
+            console.error(error);
+            return;
+        }
         container.appendChild(canvas);
     });
 }

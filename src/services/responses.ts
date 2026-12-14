@@ -1,9 +1,11 @@
 // Responses Service
 // Handles poll response submission and validation
 
+import { HttpError } from '../http.ts';
 import { Env, SubmitResponseRequest, Participant, Answer } from '../types';
-import { generateUUID, updateLastAccessed } from '../utils';
-import { lockPoll, incrementParticipantCount } from './polls';
+import { generateUUID } from '../utils';
+import { validateAnswers } from '../validation.ts';
+import { extendMagicLinks, getPollById } from './polls';
 
 /**
  * Check if a session has already submitted a response to this poll
@@ -23,59 +25,71 @@ export async function hasParticipated(
 }
 
 /**
- * Submit poll responses
+ * Submit poll responses in one transaction.
+ * A concurrent duplicate hits the participants unique key and rolls back.
  */
 export async function submitResponse(
   env: Env,
   request: SubmitResponseRequest
 ): Promise<{ success: boolean; participantId: string }> {
-  const { pollCode, sessionId, answers } = request;
+  const poll = await getPollById(env, request.pollId);
+  if (!poll) {
+    throw new HttpError('Poll not found', 404);
+  }
 
-  // Validate that poll exists via magic link
-  // This is validated before calling this function
-
-  // Check for duplicate submission
-  const alreadyParticipated = await hasParticipated(env, pollCode, sessionId);
-  if (alreadyParticipated) {
-    throw new Error('This session has already submitted a response to this poll');
+  const answers = validateAnswers(poll.questions, request.answers);
+  if (await hasParticipated(env, request.pollId, request.sessionId)) {
+    throw new HttpError('This session has already submitted a response to this poll', 409);
   }
 
   const participantId = generateUUID();
-  const now = new Date().toISOString();
+  const statements = [
+    env.DB.prepare(
+      `INSERT INTO participants (id, poll_id, session_id, joined_at, submitted_at, has_submitted)
+       VALUES (?, ?, ?, datetime('now'), datetime('now'), 1)`
+    ).bind(participantId, request.pollId, request.sessionId),
+    ...answers.map(answer =>
+      env.DB.prepare(
+        `INSERT INTO answers (id, participant_id, question_id, poll_id, answer_value, created_at)
+         VALUES (?, ?, ?, ?, ?, datetime('now'))`
+      ).bind(
+        generateUUID(),
+        participantId,
+        answer.questionId,
+        request.pollId,
+        JSON.stringify(answer.answerValue)
+      )
+    ),
+    env.DB.prepare(
+      `UPDATE polls
+       SET is_locked = 1,
+           total_participants = total_participants + 1,
+           last_accessed = datetime('now')
+       WHERE id = ?`
+    ).bind(request.pollId),
+  ];
 
-  // Create participant record
-  await env.DB.prepare(
-    `INSERT INTO participants (id, poll_id, session_id, joined_at, submitted_at, has_submitted)
-     VALUES (?, ?, ?, ?, ?, 1)`
-  )
-    .bind(participantId, pollCode, sessionId, now, now)
-    .run();
+  try {
+    await env.DB.batch(statements);
+  } catch (error) {
+    if (isUniqueConstraint(error)) {
+      throw new HttpError('This session has already submitted a response to this poll', 409);
+    }
+    throw error;
+  }
 
-  // Insert all answers
-  const answerPromises = answers.map(async (answer) => {
-    const answerId = generateUUID();
-    const answerValueJson = JSON.stringify(answer.answerValue);
-
-    return env.DB.prepare(
-      `INSERT INTO answers (id, participant_id, question_id, poll_id, answer_value, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    )
-      .bind(answerId, participantId, answer.questionId, pollCode, answerValueJson, now)
-      .run();
-  });
-
-  await Promise.all(answerPromises);
-
-  // Lock the poll (idempotent - won't error if already locked)
-  await lockPoll(env, pollCode);
-
-  // Increment participant count
-  await incrementParticipantCount(env, pollCode);
-
-  // Update last accessed timestamp
-  await updateLastAccessed(env.DB, pollCode);
+  try {
+    await extendMagicLinks(env, request.pollId);
+  } catch (error) {
+    console.error('Failed to refresh magic links:', error);
+  }
 
   return { success: true, participantId };
+}
+
+function isUniqueConstraint(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('UNIQUE constraint failed');
 }
 
 /**
@@ -91,17 +105,15 @@ export async function getParticipant(
     .bind(participantId)
     .first();
 
-  if (!result) {
-    return null;
-  }
+  if (!result) return null;
 
   return {
-    id: result.id as string,
-    pollId: result.poll_id as string,
-    sessionId: result.session_id as string,
-    joinedAt: result.joined_at as string,
-    submittedAt: result.submitted_at as string | undefined,
-    hasSubmitted: Boolean(result.has_submitted),
+    id: String(result.id),
+    pollId: String(result.poll_id),
+    sessionId: String(result.session_id),
+    joinedAt: String(result.joined_at),
+    submittedAt: result.submitted_at ? String(result.submitted_at) : undefined,
+    hasSubmitted: Number(result.has_submitted) === 1,
   };
 }
 
@@ -118,12 +130,27 @@ export async function getParticipantAnswers(
     .bind(participantId)
     .all();
 
-  return (result.results || []).map((row: any) => ({
-    id: row.id,
-    participantId: row.participant_id,
-    questionId: row.question_id,
-    pollId: row.poll_id,
-    answerValue: JSON.parse(row.answer_value),
-    createdAt: row.created_at,
-  }));
+  return (result.results || []).flatMap((row) => {
+    const answerValue = parseAnswerValue(row.answer_value);
+    if (!answerValue) return [];
+    return [{
+      id: String(row.id),
+      participantId: String(row.participant_id),
+      questionId: String(row.question_id),
+      pollId: String(row.poll_id),
+      answerValue,
+      createdAt: String(row.created_at),
+    }];
+  });
+}
+
+function parseAnswerValue(raw: unknown): Answer['answerValue'] | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw) as Answer['answerValue'];
+    if (!parsed || typeof parsed !== 'object' || !('value' in parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }

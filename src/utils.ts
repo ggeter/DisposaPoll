@@ -1,5 +1,7 @@
 // Utility Functions for DisposaPoll
 
+import { HttpError } from './http.ts';
+
 /**
  * Generate a UUID v4
  */
@@ -46,25 +48,50 @@ async function hashString(str: string): Promise<string> {
 }
 
 /**
- * CORS headers for API responses
+ * CORS headers for API responses.
+ * State-changing requests are only accepted from the worker's own origin.
+ * Same-origin browser calls do not need these headers; they are echoed
+ * back only when the caller is already this origin.
  */
-export function corsHeaders(): Record<string, string> {
-  return {
-    'Access-Control-Allow-Origin': '*',
+export function corsHeaders(request: Request): Record<string, string> {
+  const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
+    'Vary': 'Origin',
   };
+
+  const origin = request.headers.get('Origin');
+  if (origin && origin === new URL(request.url).origin) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+
+  return headers;
+}
+
+/**
+ * Reject browser mutations that originate on another site.
+ * Requests with no Origin header (curl, server-to-server) are allowed.
+ */
+export function rejectCrossOrigin(request: Request): Response | null {
+  const origin = request.headers.get('Origin');
+  if (!origin) return null;
+
+  if (origin !== new URL(request.url).origin) {
+    return errorResponse('Cross-origin request rejected', 403, request);
+  }
+
+  return null;
 }
 
 /**
  * Create JSON response with CORS headers
  */
-export function jsonResponse(data: any, status: number = 200): Response {
+export function jsonResponse(data: unknown, status: number = 200, request?: Request): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      ...corsHeaders(),
+      ...(request ? corsHeaders(request) : {}),
     },
   });
 }
@@ -72,18 +99,8 @@ export function jsonResponse(data: any, status: number = 200): Response {
 /**
  * Create error response
  */
-export function errorResponse(message: string, status: number = 400): Response {
-  return jsonResponse({ error: message }, status);
-}
-
-/**
- * Update poll's last_accessed timestamp
- */
-export async function updateLastAccessed(db: D1Database, pollId: string): Promise<void> {
-  await db
-    .prepare('UPDATE polls SET last_accessed = CURRENT_TIMESTAMP WHERE id = ?')
-    .bind(pollId)
-    .run();
+export function errorResponse(message: string, status: number = 400, request?: Request): Response {
+  return jsonResponse({ error: message }, status, request);
 }
 
 /**
@@ -91,8 +108,8 @@ export async function updateLastAccessed(db: D1Database, pollId: string): Promis
  */
 export async function parseRequestBody<T>(request: Request): Promise<T> {
   try {
-    return await request.json();
-  } catch (error) {
-    throw new Error('Invalid JSON in request body');
+    return await request.json() as T;
+  } catch {
+    throw new HttpError('Invalid JSON in request body', 400);
   }
 }

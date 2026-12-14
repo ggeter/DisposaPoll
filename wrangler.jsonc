@@ -9,8 +9,17 @@
 	// Account ID from: wrangler whoami
 	"account_id": "557d2f82301f6e3103be663322ef1059",
 	
-	// Frontend is served by Cloudflare Pages
-	// Worker only handles API endpoints
+	// The worker serves public/ and the API on the same origin.
+	"assets": {
+		"directory": "./public",
+		"binding": "ASSETS",
+		"html_handling": "auto-trailing-slash",
+		"not_found_handling": "none",
+		"run_worker_first": ["/api/*"]
+	},
+	"triggers": {
+		"crons": ["0 2 * * *"]
+	},
 	
 	// Note: You need to create these resources first:
 	// 1. Run: wrangler d1 create disposapoll-db

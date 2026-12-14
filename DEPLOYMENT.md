@@ -151,85 +151,15 @@ Published disposapoll (x.xx sec)
 
 Your Worker is now live at the provided URL!
 
-### 9. Set Up Cron Trigger (Optional - For Auto-Cleanup)
+### 9. Cron and the UI
 
-The cleanup worker is defined in `src/cleanup.ts` but needs to be configured separately.
-
-Create a new file `wrangler-cleanup.jsonc`:
-
-```jsonc
-{
-  "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "disposapoll-cleanup",
-  "main": "src/cleanup.ts",
-  "compatibility_date": "2026-01-27",
-  
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "disposapoll-db",
-      "database_id": "YOUR_DATABASE_ID_HERE"
-    }
-  ],
-
-  "triggers": {
-    "crons": ["0 2 * * *"]
-  }
-}
-```
-
-Deploy the cleanup worker:
-
-```powershell
-wrangler deploy --config wrangler-cleanup.jsonc
-```
-
-This runs daily at 02:00 UTC to delete polls inactive for 30+ days.
-
-### 10. Deploy Static Frontend (Cloudflare Pages)
-
-**Option A: Deploy via Wrangler**
-
-```powershell
-wrangler pages project create disposapoll
-wrangler pages deploy ./public --project-name=disposapoll
-```
-
-**Option B: Deploy via Dashboard**
-
-1. Go to Cloudflare Dashboard > Pages
-2. Click "Create a project"
-3. Connect your Git repository (if using Git)
-4. Or upload the `public/` directory directly
-5. Set build settings:
-   - Build command: (none)
-   - Build output directory: `public`
-6. Deploy
-
-**Expected Result:**
-Your frontend will be available at `https://disposapoll.pages.dev`
-
-### 11. Connect Pages to Worker
-
-In Cloudflare Dashboard:
-
-1. Go to Pages > disposapoll > Settings > Functions
-2. Under "Service Bindings" add:
-   - Variable name: `API`
-   - Service: `disposapoll` (your worker)
-3. Save
-
-Or update Pages to point to your Worker domain in `public/app.js`:
-
-```javascript
-const API_BASE = 'https://disposapoll.your-subdomain.workers.dev/api';
-```
+`npm run deploy` publishes one worker. `wrangler.jsonc` already schedules cleanup daily at 02:00 UTC and serves `public/` on the same origin as the API. Open the worker URL from the deploy output. There is no separate Pages project and no second cleanup worker.
 
 ## Verification Checklist
 
 After deployment, verify:
 
-- [ ] Can access the frontend at your Pages URL
+- [ ] Can access the frontend at the worker URL
 - [ ] Can create a new poll
 - [ ] Receive owner, viewer, and taker magic links
 - [ ] Can submit a response via taker link
@@ -266,9 +196,8 @@ View full error logs in terminal output.
 
 ### Frontend can't reach API
 
-1. Check CORS is enabled (already configured in `src/index.ts`)
-2. Verify API_BASE in `public/app.js` points to correct Worker URL
-3. Check browser console for errors
+1. Open the app from the worker URL so the page and `/api` share an origin
+2. Check the browser console for errors
 
 ### Local dev D1 queries fail
 
@@ -309,6 +238,12 @@ Edit the created file in `migrations/`, then apply:
 
 ```powershell
 wrangler d1 migrations apply disposapoll-db --remote
+```
+
+Databases created from an older `schema.sql` are missing the one-answer-per-question constraint. Apply that file directly:
+
+```powershell
+wrangler d1 execute disposapoll-db --remote --file=./migrations/0001_answer_uniqueness.sql
 ```
 
 ## Environment Variables

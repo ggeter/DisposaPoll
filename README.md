@@ -17,7 +17,7 @@ An ephemeral, anonymous polling application built on Cloudflare's edge platform.
 - **Backend**: Cloudflare Workers (TypeScript)
 - **Database**: Cloudflare D1 (SQLite)
 - **Cache/Links**: Cloudflare KV
-- **Hosting**: Cloudflare Pages
+- **Hosting**: Cloudflare Workers (API and UI on one origin)
 - **Automation**: Cron Triggers for cleanup
 
 ## Project Structure
@@ -26,7 +26,7 @@ An ephemeral, anonymous polling application built on Cloudflare's edge platform.
 DisposaPoll/
 ├── src/
 │   ├── index.ts              # Main Worker entry point
-│   ├── cleanup.ts            # Scheduled cleanup worker
+│   ├── cleanup.ts            # Scheduled cleanup, run by the main worker
 │   ├── types.ts              # TypeScript type definitions
 │   ├── utils.ts              # Utility functions
 │   └── services/
@@ -136,8 +136,8 @@ npm run deploy
 
 ### Responses
 
-- `POST /api/responses` - Submit poll answers
-- `POST /api/validate` - Check if user already participated
+- `POST /api/responses` - Submit poll answers (participant link only)
+- `POST /api/validate` - Check if this browser already participated (participant link only)
 
 ### Results
 
@@ -158,7 +158,7 @@ Each poll generates three unique magic links:
 - **Viewer Link**: View real-time results
 - **Taker Link**: Submit responses to the poll
 
-Links expire 30 days after last poll access (TTL resets on each access).
+Links stay valid for 30 days after the poll was last used. A visit extends that window, and the extension is stored at most once an hour so a results page left open does not write on every refresh.
 
 ## How It Works
 
@@ -188,10 +188,9 @@ Links expire 30 days after last poll access (TTL resets on each access).
 
 ### Auto-Cleanup Flow
 
-1. Cron trigger runs daily at 02:00 UTC
-2. Deletes polls with `last_accessed > 30 days`
-3. D1 foreign key cascades delete questions, participants, answers
-4. KV magic links auto-expire via TTL (no manual cleanup needed)
+1. Cron trigger on the main worker runs daily at 02:00 UTC
+2. Deletes polls whose `last_accessed` is older than 30 days
+3. Deletes that poll's questions, participants, answers, and KV magic links
 
 ## Session Fingerprinting
 
@@ -243,7 +242,8 @@ Deploys Worker to Cloudflare's global network.
 - No PII collected (anonymous polling)
 - Session fingerprinting for duplicate prevention
 - Magic links are cryptographically random (20 chars, 62^20 combinations)
-- CORS enabled for API access
+- State-changing API calls from another website are rejected
+- Question text and answers are escaped before they are shown
 - No traditional authentication system
 
 ## Limitations
