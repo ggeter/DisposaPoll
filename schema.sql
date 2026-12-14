@@ -55,7 +55,8 @@ CREATE TABLE answers (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE CASCADE,
     FOREIGN KEY (question_id) REFERENCES questions(id) ON DELETE CASCADE,
-    FOREIGN KEY (poll_id) REFERENCES polls(id) ON DELETE CASCADE
+    FOREIGN KEY (poll_id) REFERENCES polls(id) ON DELETE CASCADE,
+    UNIQUE(participant_id, question_id)
 );
 
 CREATE INDEX idx_answers_poll ON answers(poll_id);
