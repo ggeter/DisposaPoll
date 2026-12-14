@@ -1,7 +1,14 @@
 // DisposaPoll Frontend Application
 
-// Same origin as the worker that serves this page.
-const API_BASE = '/api';
+// The worker serves the UI and the API together. The Pages site calls the worker.
+const WORKER_API = 'https://disposapoll.geterco.workers.dev/api';
+const API_BASE = usesLocalApi(window.location.hostname) ? '/api' : WORKER_API;
+
+function usesLocalApi(hostname) {
+    return hostname === 'localhost'
+        || hostname === '127.0.0.1'
+        || hostname.endsWith('.workers.dev');
+}
 let currentPollCode = null;
 let currentMagicLinks = null;
 let refreshInterval = null;

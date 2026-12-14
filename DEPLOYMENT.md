@@ -153,7 +153,13 @@ Your Worker is now live at the provided URL!
 
 ### 9. Cron and the UI
 
-`npm run deploy` publishes one worker. `wrangler.jsonc` already schedules cleanup daily at 02:00 UTC and serves `public/` on the same origin as the API. Open the worker URL from the deploy output. There is no separate Pages project and no second cleanup worker.
+`npm run deploy` publishes the worker. It serves `public/` and the API on one origin, and it also accepts the browser at `https://disposapoll.pages.dev`. Cleanup runs daily at 02:00 UTC. There is no second cleanup worker.
+
+If the Pages project is still in use, publish the same `public/` folder after `npm run build:css`:
+
+```powershell
+npx wrangler pages deploy ./public --project-name=disposapoll
+```
 
 ## Verification Checklist
 
