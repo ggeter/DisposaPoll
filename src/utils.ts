@@ -48,10 +48,26 @@ async function hashString(str: string): Promise<string> {
 }
 
 /**
+ * The Pages site hosts the same UI and calls this worker's API.
+ * Preview hostnames look like https://<id>.disposapoll.pages.dev.
+ */
+export function isTrustedOrigin(requestOrigin: string, origin: string): boolean {
+  if (origin === requestOrigin) return true;
+
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+
+  if (url.protocol !== 'https:') return false;
+  return url.host === 'disposapoll.pages.dev' || url.host.endsWith('.disposapoll.pages.dev');
+}
+
+/**
  * CORS headers for API responses.
- * State-changing requests are only accepted from the worker's own origin.
- * Same-origin browser calls do not need these headers; they are echoed
- * back only when the caller is already this origin.
+ * Same-origin calls and the Pages site may read responses. Other sites may not.
  */
 export function corsHeaders(request: Request): Record<string, string> {
   const headers: Record<string, string> = {
@@ -61,7 +77,7 @@ export function corsHeaders(request: Request): Record<string, string> {
   };
 
   const origin = request.headers.get('Origin');
-  if (origin && origin === new URL(request.url).origin) {
+  if (origin && isTrustedOrigin(new URL(request.url).origin, origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
   }
 
@@ -76,7 +92,7 @@ export function rejectCrossOrigin(request: Request): Response | null {
   const origin = request.headers.get('Origin');
   if (!origin) return null;
 
-  if (origin !== new URL(request.url).origin) {
+  if (!isTrustedOrigin(new URL(request.url).origin, origin)) {
     return errorResponse('Cross-origin request rejected', 403, request);
   }
 
